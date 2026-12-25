@@ -3,7 +3,7 @@
  * Bytes are fed to the parser from the HAL callback; the controller runs in the main loop.
  */
 #include "main.h"
-#include "usart.h"
+
 #include "hil_core.h"
 #include "hil_stm32.h"
 
@@ -71,5 +71,9 @@ void Hil_Stm32_Poll(void)
         else tx_drops++;                                /* host will retry */
         if (++led_div >= 100) { led_div = 0; HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin); }
     }
-    if (HAL_GetTick() - last_rx_tick > HIL_WATCHDOG_MS) Hil_WatchdogExpire();
+    /* Read last_rx_tick BEFORE the clock and compare as signed: the RX interrupt can update last_rx_tick
+     * between the two reads, and an unsigned "now - last" would then wrap to ~4e9 and trip the watchdog. */
+    const uint32_t last = last_rx_tick;
+    const uint32_t now = HAL_GetTick();
+    if ((int32_t)(now - last) > HIL_WATCHDOG_MS) Hil_WatchdogExpire();
 }
