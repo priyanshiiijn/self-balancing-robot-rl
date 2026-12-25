@@ -57,6 +57,42 @@ python evaluate.py --policy export/policy.npz --episodes 30   # checks the expor
 python make_plots.py                                          # results_plot.png, results_table.md
 ```
 
+## Hardware-in-the-loop on an STM32 Nucleo-F446RE
+
+The simulation runs on the laptop; the control law runs on the board. `hil_host.py` sends the simulated sensor
+values over the ST-LINK USB serial port (921600 baud, CRC-checked frames), the Nucleo computes the motor drive in C
+and sends it back, and the simulation waits for each reply (lockstep, not real time). Firmware and CubeMX
+notes are in `balancer_hil_firmware/`.
+
+What this shows: a PID controller and the exported PPO network run correctly in closed loop on a Cortex-M4, with
+measured compute time and memory. What it does not show: anything about a real robot (there is none yet), or
+that the policy beats PID (see the 3-seed results above).
+
+Test: seeds 1000-1004, push scale 1.0, randomized robot parameters, 10 s per episode, same seeds for the Python reference.
+
+| | PID on board | PPO policy on board |
+|---|---|---|
+| Survival | 5/5 | 5/5 |
+| Episodes with a different outcome than the Python reference | 0 | 0 |
+| Non-zero status replies | 0 | 0 |
+| Compute time per step (mean / p99 / max) | 3.95 / 4.97 / 5.39 us | 1654 / 1660 / 1664 us |
+| Control period | 1 ms | 5 ms (200 Hz), so about 33% of the budget |
+
+Memory (`arm-none-eabi-size`, CubeIDE Debug build with the policy): flash 41,296 B (7.9% of 512 KiB),
+static RAM 2,736 B (2.1% of 128 KiB); stack and heap are not included.
+
+Notes and limits
+- Compute time is measured with the DWT cycle counter and converted with an assumed 180 MHz core clock.
+  The build is the unmodified CubeIDE Debug configuration; no optimisation work was done.
+- The round trip (about 17.7 ms per step) is dominated by USB serial latency and is not a control-loop number.
+- Only 5 episodes at one push level were run on the board, which is enough to check correctness, not to compare controllers.
+- The target's parser counts CRC resyncs (`rx_errors`, a few hundred to about 1,500 per run). Replies were never lost
+  (0 retries) and results were not affected, but I have not found the cause yet.
+- What went wrong first: in the first PID run all 5 episodes fell. `hil_diag.py` showed that the board's
+  PID output matched Python to 1e-7, and the status histogram showed the watchdog (status 5) tripping mid-episode.
+  Cause: an unsigned `HAL_GetTick() - last_rx_tick` that wrapped when the RX interrupt updated `last_rx_tick` between
+  the two reads. Fixed with a signed comparison; the same run then gave 5/5 survival.
+
 ## Files
 
 | File | Purpose |
@@ -66,10 +102,12 @@ python make_plots.py                                          # results_plot.png
 | `pid_baseline.py` | Firmware-style PID controller |
 | `train_ppo.py`, `export_policy.py`, `c_export.py`, `policy_np.py` | Training and export to C and NumPy |
 | `evaluate.py`, `make_plots.py` | Comparison and plots |
-| `hil_protocol.py`, `hil_host.py`, `test_hil.py` | HIL protocol and tests (needs gcc for the C tests) |
+| `hil_protocol.py`, `hil_host.py`, `hil_diag.py` | HIL protocol, host runner, and a step-by-step board vs Python check |
+| `test_hil.py` | PC-only protocol tests (needs gcc and Linux/WSL) |
+| `balancer_hil_firmware/` | C firmware core and STM32 glue (CubeMX settings in its README) |
 
 ## Limitations and next steps
 - Replace the placeholder parameters with measured values from a real robot (system identification).
 - Tune the reward (or train longer) so speed tracking is consistent across seeds.
-- Run the HIL loop on the Nucleo board (the board-side file has only had a syntax check so far).
+- Find the cause of the `rx_errors` count on the board and test a Release (optimised) build for compute time.
 - Compare simulated and real behaviour once hardware exists.

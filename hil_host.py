@@ -24,15 +24,22 @@ class HilController:
     def __init__(self, link, mode, unit_to_us):
         self.link, self.mode, self.k = link, mode, unit_to_us
         self.compute_us, self.bad_status, self.rx_errors = [], 0, 0
+        self.status_hist, self.first_bad, self.step_i = {}, [], 0
 
     def reset(self):
         self.link.reset(self.mode)
+        self.step_i, self.ep_bad = 0, False
 
     def act(self, obs, info):
         m = info["meas"]
         r = self.link.step(m[0], m[1], m[2], info["v_cmd"])
         if r.status:
             self.bad_status += 1
+            self.status_hist[r.status] = self.status_hist.get(r.status, 0) + 1
+            if not self.ep_bad:
+                self.ep_bad = True
+                self.first_bad.append((self.step_i, r.status, r.rx_errors))
+        self.step_i += 1
         self.compute_us.append(r.cycles * self.k)
         self.rx_errors = r.rx_errors
         return r.u
@@ -110,6 +117,8 @@ def main():
     rtt = np.array(link.rtt) * 1e3
     print(f"Round trip [ms]: mean {rtt.mean():.3f}  p99 {pct(rtt, 99):.3f}  max {rtt.max():.3f}"
           f"   (includes USB serial latency; not a control-loop number)")
+    print("status histogram (bit 1 not armed, 2 bad arg, 4 watchdog, 8 non-finite):", ctrl.status_hist)
+    print("first bad status per episode (step, status, rx_errors so far):", ctrl.first_bad)
     print(f"Retries: {link.retries_used}   target rx_errors: {ctrl.rx_errors}   "
           f"non-zero status replies: {ctrl.bad_status}")
     with open(a.csv, "w", newline="") as f:
